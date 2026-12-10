@@ -1,7 +1,7 @@
 # Toothpaste dispenser
 
 PlatformIO firmware for the Adafruit Feather ESP32-S3 Reverse TFT, external
-320 x 240 Waveshare LCD, and A4988 stepper driver. Firmware version: **FW12**.
+320 x 240 Waveshare LCD, and A4988 stepper driver. Firmware version: **FW13**.
 
 ## Controls
 
@@ -22,8 +22,11 @@ indicates a pressed button; Debug also shows pressed/released text there.
 | Travel | Start the selected move; stop while moving | Select UP or DOWN while idle | Full travel to the selected limit switch. Black stops a move started here before leaving. |
 | Debug | Shows button state | Shows button state | Buttons, switches, sensor, dose, pending steps, position, usage, travel, speeds, direction and save status. |
 
-Automatic sensor triggering is enabled only on Level after homing. Each brush
-insertion gives one dose. Objects detected during homing, a dose, or another
+Automatic sensor triggering is enabled only on Level after homing. The sensor
+must stay **continuously blocked for two seconds** to give one dose. Any clear
+reading restarts that timer, so brief detections cannot add up to a trigger.
+After a dose, clear the sensor for at least 300 ms before the next insertion;
+holding a brush in place never repeats. Objects detected during homing, a dose, or another
 menu are not queued; remove and reinsert the object to trigger again. An active
 dose, including its return to the top, finishes when changing menus, and dosage
 edits affect the next dose. Blue stops motion on Level or Travel; if stopped
@@ -40,16 +43,17 @@ dose goes the selected number of steps beyond the deepest position already
 reached, then **returns all the way to the top switch (A3)**.
 
 For example, a new tube with a 5-step dose targets 820, 825, then 830 steps below
-home, returning to A3 between each insertion. Travel to the previous squeeze
-point uses the homing speed ramp; new compression uses the slower dispensing
-ramp. The display shows approach, dispensing and return stages. The sensor stays
+home, returning to A3 between each insertion. The whole downward move uses one
+continuous ramp from 25 to 100 steps/s, including the added dosage. There is no
+speed change or ramp restart at the previous squeeze point. Homing and manual
+travel use the same ramp. The display shows dispensing and return stages. The sensor stays
 disabled throughout the cycle and cannot repeat while an object remains present.
 
 Startup still only homes; confirming a new tube does not automatically squeeze
 it. The next sensor insertion starts the first dose. Existing saved usage is
 preserved, so a partially used tube continues from its deepest recorded position.
-The percentage still uses the original full-travel scale: first contact is near
-70%, and returning to the top does not increase the displayed amount.
+The percentage starts at **100% at first contact (815 steps)** and reaches 0%
+at 2,718 steps. Returning to the top does not increase the displayed amount.
 
 Automatic downward targets are capped at **2,718 steps**; the final dose may be
 shorter than selected. Bottom-switch contact stops downward pulses immediately;
@@ -98,6 +102,12 @@ Full travel is the user's measured **2,718 steps**. This value replaces older
 saved/learned calibration without erasing the selected dose or recorded usage.
 Bottom-switch contact does not change the calibration.
 
+The first 815 steps are excluded from the percentage. It stays at 100% through
+that approach, then counts down over the remaining **1,903 usable steps** to the
+bottom. Percentages round to the nearest whole number, so a small first dose
+may still show 100%. Previously saved depths keep their meaning and are displayed
+on the new scale without resetting tube progress.
+
 The percentage estimates remaining toothpaste from commanded motor travel;
 it does not measure mass or volume. The tube graphic empties from its crimped
 top toward its cap, using the same percentage (yellow at 20% or below).
@@ -127,8 +137,9 @@ Build with PlatformIO's Build command, then upload. Building does not upload.
 
 The compile-time scenarios in test/test_model/test_model.cpp check menus,
 dosage bounds, progressively deeper doses after returning home, restored progress,
-final-dose clipping, full-travel limits and fault stops, the 2,718-step estimate, refill/rehoming accounting, sensor
-debounce/rearming, timer rollover and stored-data validation. Run from the
+final-dose clipping, full-travel limits and fault stops, the rescaled percentage,
+refill/rehoming accounting, the two-second sensor hold, noise resets, rearming,
+timer rollover and stored-data validation. Run from the
 project folder:
 
 ~~~powershell

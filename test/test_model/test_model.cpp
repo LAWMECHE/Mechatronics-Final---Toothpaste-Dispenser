@@ -31,13 +31,13 @@ constexpr bool usageLifecycle() {
   Usage usage;
   if (usage.travelSteps != 2718 || usage.remainingPercent() != 100 || usage.newTube()) return false;
   usage.homeReached();
-  for (int i = 0; i < 1359; ++i) usage.downStep();
+  for (int i = 0; i < 1767; ++i) usage.downStep();
   if (usage.remainingPercent() != 50 || usage.newTube()) return false;
   usage.homeReached();
   if (usage.remainingPercent() != 50) return false; // Homing does not refill.
-  for (int i = 0; i < 1359; ++i) usage.downStep();
-  if (usage.usedSteps != 1359 || usage.remainingPercent() != 50) return false;
-  for (int i = 0; i < 1360; ++i) usage.downStep();
+  for (int i = 0; i < 1767; ++i) usage.downStep();
+  if (usage.usedSteps != 1767 || usage.remainingPercent() != 50) return false;
+  for (int i = 0; i < 952; ++i) usage.downStep();
   if (usage.remainingPercent() != 0) return false; // Clamp past calibrated travel.
   usage.bottomReached();
   if (usage.travelSteps != 2718) return false;
@@ -46,6 +46,32 @@ constexpr bool usageLifecycle() {
   return usage.remainingPercent() == 100 && usage.travelSteps == 2718;
 }
 static_assert(usageLifecycle(), "Measured travel, refill and rehoming preserve usage");
+
+constexpr bool usableTravelPercentage() {
+  Usage usage;
+  usage.homeReached();
+  for (int i = 0; i <= 815; ++i) {
+    if (usage.remainingPercent() != 100) return false;
+    usage.downStep();
+  }
+  int previous = 100;
+  while (usage.positionSteps < 2718) {
+    const int percent = usage.remainingPercent();
+    if (percent > previous || percent < 0) return false;
+    previous = percent;
+    usage.downStep();
+  }
+  if (usage.remainingPercent() != 0) return false;
+  // Old records still contain absolute depths, so no usage migration is needed.
+  const SavedState saved{1, 25, 2718, 1359, 0};
+  Usage restored;
+  restored.usedSteps = saved.used;
+  restored.homeReached();
+  if (restored.remainingPercent() != 71 || planDose(restored, 25).target != 1384) return false;
+  restored.travelSteps = 815; // Invalid capacity cannot cause division by zero.
+  return restored.remainingPercent() == -1;
+}
+static_assert(usableTravelPercentage(), "815 steps is full; the remaining 1903 steps empty monotonically without changing saved depths");
 
 constexpr bool earlyBottomKeepsCalibration() {
   Usage usage;
@@ -63,7 +89,7 @@ constexpr bool progressiveDosesReturnHome() {
   const DosePlan first = planDose(usage, 5);
   if (!first.valid() || first.squeezeStart != 815 || first.target != 820) return false;
   for (uint32_t i = 0; i < first.target; ++i) usage.downStep();
-  if (usage.remainingPercent() != 70) return false;
+  if (usage.remainingPercent() != 100) return false; // Five steps rounds to 100% on the new scale.
   usage.positionKnown = false; // Return is in progress, not ready for another dose.
   if (planDose(usage, 5).valid()) return false;
   usage.homeReached();
@@ -167,32 +193,62 @@ static_assert(fullDownTimingAndEndpoints(), "Down travel handles timer wrap, an 
 constexpr bool sensorLifecycle() {
   ObjectTrigger sensor;
   sensor.initialize(true, 0);
-  if (sensor.update(true, 1000, true)) return false; // Present at boot.
-  sensor.update(false, 1100, true);
-  sensor.update(false, 1400, true);
-  if (!sensor.armed || sensor.update(true, 1500, true)) return false;
-  if (sensor.update(true, 1599, true) || !sensor.update(true, 1600, true)) return false;
+  if (sensor.update(true, 2000, true)) return false; // Present at boot.
+  sensor.update(false, 2100, true);
+  sensor.update(false, 2400, true);
+  if (!sensor.armed || sensor.update(true, 2500, true)) return false;
+  if (sensor.update(true, 4499, true) || !sensor.update(true, 4500, true)) return false;
   if (sensor.update(true, 5000, true)) return false; // Held in place.
   sensor.update(false, 5100, true);
   sensor.update(true, 5200, true); // Brief clear must not rearm.
-  if (sensor.update(true, 5400, true)) return false;
-  sensor.update(false, 5500, false); // Menus, homing, faults or active dose.
-  sensor.update(false, 5900, false);
-  sensor.update(true, 6000, false);
-  if (sensor.update(true, 6500, true)) return false; // Do not queue detection.
-  sensor.update(false, 6600, true);
-  sensor.update(false, 6900, true);
-  sensor.update(true, 7000, true);
-  return sensor.update(true, 7100, true);
+  if (sensor.update(true, 7400, true)) return false;
+  sensor.update(false, 7500, false); // Menus, homing, faults or active dose.
+  sensor.update(false, 7900, false);
+  sensor.update(true, 8000, false);
+  if (sensor.update(true, 10500, true)) return false; // Do not queue detection.
+  sensor.update(false, 10600, true);
+  sensor.update(false, 10900, true);
+  sensor.update(true, 11000, true);
+  if (sensor.update(true, 12999, true)) return false;
+  return sensor.update(true, 13000, true);
 }
-static_assert(sensorLifecycle(), "One dose per stable insertion; no queued or repeated doses");
+static_assert(sensorLifecycle(), "Two blocked seconds per insertion; no queued or repeated doses");
+
+constexpr bool sensorNoiseRestartsHold() {
+  ObjectTrigger sensor;
+  sensor.initialize(false, 0);
+  sensor.update(false, 300, true);
+  sensor.update(true, 400, true);
+  if (sensor.update(true, 2399, true)) return false; // 1999 ms is insufficient.
+  sensor.update(false, 2400, true); // Even a brief clear resets the hold timer.
+  sensor.update(true, 2450, true);
+  if (sensor.update(true, 4449, true)) return false;
+  return sensor.update(true, 4450, true);
+}
+static_assert(sensorNoiseRestartsHold(), "Short blocked pulses cannot add up to a two-second hold");
+
+constexpr bool sensorInterruptedHoldIsNotQueued() {
+  ObjectTrigger sensor;
+  sensor.initialize(false, 0);
+  sensor.update(false, 300, true);
+  sensor.update(true, 400, true);
+  sensor.update(true, 1500, false); // Leave Level before the hold completes.
+  if (sensor.update(true, 5000, true)) return false;
+  sensor.update(false, 5100, true);
+  sensor.update(false, 5400, true);
+  sensor.update(true, 5500, true);
+  if (sensor.update(true, 7499, true)) return false;
+  return sensor.update(true, 7500, true);
+}
+static_assert(sensorInterruptedHoldIsNotQueued(), "A hold cancelled by motion or menus requires a new insertion");
 
 constexpr bool sensorTimerWrap() {
   ObjectTrigger sensor;
-  sensor.initialize(false, UINT32_MAX - 100);
-  sensor.update(false, 250, true);
-  sensor.update(true, 300, true);
-  return sensor.update(true, 400, true);
+  sensor.initialize(false, UINT32_MAX - 3000);
+  sensor.update(false, UINT32_MAX - 2700, true);
+  sensor.update(true, UINT32_MAX - 1000, true);
+  if (sensor.update(true, 998, true)) return false; // 1999 ms across wrap.
+  return sensor.update(true, 999, true); // Exactly 2000 ms across wrap.
 }
 static_assert(sensorTimerWrap(), "Sensor debounce survives millis rollover");
 

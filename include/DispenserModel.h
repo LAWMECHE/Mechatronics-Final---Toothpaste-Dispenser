@@ -22,7 +22,7 @@ static_assert(CALIBRATED_TRAVEL_STEPS > 0 && CALIBRATED_TRAVEL_STEPS <= MAX_TRAC
 static_assert(INITIAL_SQUEEZE_STEPS < CALIBRATED_TRAVEL_STEPS &&
               CALIBRATED_TRAVEL_STEPS <= UINT16_MAX,
               "The squeeze point and pending pulse count must fit the travel");
-constexpr uint32_t OBJECT_DETECT_STABLE_MS = 100;
+constexpr uint32_t OBJECT_DETECT_STABLE_MS = 2000;
 constexpr uint32_t OBJECT_CLEAR_STABLE_MS = 300;
 
 enum class Page : uint8_t { LEVEL, DOSAGE, HOME, TRAVEL, DEBUG };
@@ -122,16 +122,21 @@ struct Usage {
 
   constexpr int remainingPercent() const {
     if (empty) return 0;
-    if (travelSteps == 0) return -1;
-    const uint32_t remaining = usedSteps < travelSteps ? travelSteps - usedSteps : 0;
-    return static_cast<int>((static_cast<uint64_t>(remaining) * 100 + travelSteps / 2)
-                            / travelSteps);
+    if (travelSteps <= INITIAL_SQUEEZE_STEPS) return -1;
+    // The initial approach contains no usable toothpaste travel. Keep absolute
+    // positions in storage; only rescale the display from first squeeze to empty.
+    const uint32_t usableTravel = travelSteps - INITIAL_SQUEEZE_STEPS;
+    const uint32_t consumed = usedSteps > INITIAL_SQUEEZE_STEPS
+                                  ? usedSteps - INITIAL_SQUEEZE_STEPS : 0;
+    const uint32_t remaining = consumed < usableTravel ? usableTravel - consumed : 0;
+    return static_cast<int>((static_cast<uint64_t>(remaining) * 100 + usableTravel / 2)
+                            / usableTravel);
   }
 };
 
 // Snapshot an absolute destination for one insertion. Returning home never
 // erases the deepest squeeze, so the next dose advances past it. The first
-// dose skips the unused top section. Approach travel is not part of the dose.
+// dose skips the unused top section. The whole downward move uses one ramp.
 struct DosePlan {
   uint32_t squeezeStart = 0;
   uint32_t target = 0;
@@ -164,6 +169,7 @@ struct ObjectTrigger {
 
   constexpr bool update(bool present, uint32_t now, bool allowed) {
     if (present != rawDetected) {
+      // Any clear sample restarts the continuous two-second blocked period.
       rawDetected = present;
       changedAt = now;
     }

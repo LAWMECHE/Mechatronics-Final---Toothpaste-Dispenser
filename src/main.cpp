@@ -24,10 +24,9 @@ constexpr uint8_t DIR_PIN = 6;
 constexpr uint8_t UP_DIRECTION = HIGH;
 constexpr uint8_t DOWN_DIRECTION = UP_DIRECTION == HIGH ? LOW : HIGH;
 constexpr bool SLOW_LOAD_TEST = false;
-constexpr uint32_t START_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 100000;
-constexpr uint32_t MIN_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 20000;
-constexpr uint32_t HOMING_START_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 40000;
-constexpr uint32_t HOMING_MIN_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 10000;
+// One ramp for the entire move, including the extra dose steps: 25 -> 100 steps/s.
+constexpr uint32_t START_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 40000;
+constexpr uint32_t MIN_STEP_INTERVAL_US = SLOW_LOAD_TEST ? 200000 : 10000;
 constexpr uint32_t RAMP_INTERVAL_CHANGE_US = 1000;
 constexpr uint32_t STEP_HIGH_US = 5;
 constexpr uint32_t HOMING_TIMEOUT_MS = 300000;
@@ -35,10 +34,7 @@ constexpr uint32_t HOMING_MAX_STEPS = 12000;
 constexpr uint32_t BOTTOM_RELEASE_MAX_STEPS = 100;
 static_assert(MIN_STEP_INTERVAL_US > STEP_HIGH_US &&
               START_STEP_INTERVAL_US >= MIN_STEP_INTERVAL_US,
-              "Dispensing needs a valid pulse interval and starting speed");
-static_assert(HOMING_MIN_STEP_INTERVAL_US > STEP_HIGH_US &&
-              HOMING_START_STEP_INTERVAL_US >= HOMING_MIN_STEP_INTERVAL_US,
-              "Homing needs a valid pulse interval and starting speed");
+              "Motion needs a valid pulse interval and starting speed");
 static_assert(RAMP_INTERVAL_CHANGE_US > 0, "Ramp change must be positive");
 
 // Normally-open buttons and limit switches connect their signal to GND.
@@ -63,7 +59,7 @@ constexpr uint8_t DISTANCE_PIN = A5;
 ObjectTrigger distanceInput;
 
 enum class Status {
-  HOMING, READY, APPROACHING, DISPENSING, RETURNING, COMPLETE, BOTTOM_LIMIT, BOTH_LIMITS,
+  HOMING, READY, DISPENSING, RETURNING, COMPLETE, BOTTOM_LIMIT, BOTH_LIMITS,
   HOMING_TIMEOUT, HOMING_BOTTOM, HOMING_CANCELLED,
   TRAVEL_DOWN, TRAVEL_STOPPED, TRAVEL_TIMEOUT, TRAVEL_TOP
 };
@@ -77,7 +73,7 @@ Usage usage;
 uint16_t doseSteps = DEFAULT_DOSE_STEPS;
 uint16_t stepsRemaining = 0;
 uint32_t lastStepAtUs = 0;
-uint32_t stepIntervalUs = HOMING_START_STEP_INTERVAL_US;
+uint32_t stepIntervalUs = START_STEP_INTERVAL_US;
 uint32_t homingStartedAtMs = 0;
 uint32_t homingSteps = 0;
 uint32_t homingStepBudget = HOMING_MAX_STEPS;
@@ -109,7 +105,6 @@ bool motorBusy() {
 const char *statusText() {
   switch (status) {
     case Status::HOMING: return "HOMING";
-    case Status::APPROACHING: return "MOVING TO SQUEEZE";
     case Status::DISPENSING: return "DISPENSING";
     case Status::RETURNING: return "RETURNING TO TOP";
     case Status::BOTTOM_LIMIT: return "STOP: BOTTOM LIMIT";
@@ -207,8 +202,8 @@ bool limitIsActive(const SwitchInput &input) {
          millis() - input.changedAt < DEBOUNCE_MS;
 }
 
-void resetStepRamp(uint32_t startIntervalUs = START_STEP_INTERVAL_US) {
-  stepIntervalUs = startIntervalUs;
+void resetStepRamp() {
+  stepIntervalUs = START_STEP_INTERVAL_US;
   lastStepAtUs = micros();
 }
 
@@ -238,7 +233,7 @@ void beginHoming(bool finishingDose = false) {
   homingSteps = 0;
   bottomWasReleased = !limitIsActive(bottomLimit);
   homingStartedAtMs = millis();
-  resetStepRamp(HOMING_START_STEP_INTERVAL_US);
+  resetStepRamp();
   setStatus(finishingDose ? Status::RETURNING : Status::HOMING);
   uiDirty = true;
   Serial.printf("Homing UP: DIR=%s; stored usage is preserved.\n",
@@ -258,10 +253,9 @@ void beginDose() {
   confirmNewTube = false;
   manualTravelActive = false;
   downTravel.begin(millis(), usage.positionSteps, limitIsActive(topLimit));
-  const bool approaching = usage.positionSteps < activeDose.squeezeStart;
-  resetStepRamp(approaching ? HOMING_START_STEP_INTERVAL_US : START_STEP_INTERVAL_US);
-  setStatus(approaching ? Status::APPROACHING : Status::DISPENSING);
-  Serial.printf("Dose: approach %lu, squeeze to %lu steps, then return to top.\n",
+  resetStepRamp();
+  setStatus(Status::DISPENSING);
+  Serial.printf("Dose: previous depth %lu, target %lu steps; one move, then return to top.\n",
                 static_cast<unsigned long>(activeDose.squeezeStart),
                 static_cast<unsigned long>(activeDose.target));
 }
@@ -278,7 +272,7 @@ void beginDownTravel() {
   distanceInput.armed = false;
   confirmNewTube = false;
   downTravel.begin(millis(), usage.positionSteps, limitIsActive(topLimit));
-  resetStepRamp(HOMING_START_STEP_INTERVAL_US);
+  resetStepRamp();
   manualTravelActive = true;
   setStatus(Status::TRAVEL_DOWN);
   Serial.println("Manual full travel DOWN to A4.");
@@ -295,7 +289,7 @@ void cancelTravel() {
   }
 }
 
-bool stepIfDue(uint32_t minIntervalUs = MIN_STEP_INTERVAL_US) {
+bool stepIfDue() {
   const uint32_t nowUs = micros();
   if (nowUs - lastStepAtUs < stepIntervalUs) return false;
   // At most one pulse per loop: no catch-up burst after an LCD update.
@@ -303,7 +297,7 @@ bool stepIfDue(uint32_t minIntervalUs = MIN_STEP_INTERVAL_US) {
   digitalWrite(STEP_PIN, HIGH);
   delayMicroseconds(STEP_HIGH_US);
   digitalWrite(STEP_PIN, LOW);
-  const uint32_t headroom = stepIntervalUs - minIntervalUs;
+  const uint32_t headroom = stepIntervalUs - MIN_STEP_INTERVAL_US;
   stepIntervalUs -= headroom < RAMP_INTERVAL_CHANGE_US ? headroom : RAMP_INTERVAL_CHANGE_US;
   return true;
 }
@@ -317,7 +311,7 @@ void updateMotor(bool dispenseRequested) {
     return;
   }
 
-  const bool automaticDown = status == Status::APPROACHING || status == Status::DISPENSING;
+  const bool automaticDown = status == Status::DISPENSING;
   if (status == Status::TRAVEL_DOWN || automaticDown) {
     const bool bottomConfirmed = bottomLimit.rawPressed && bottomLimit.pressed &&
                                  digitalRead(bottomLimit.pin) == LOW;
@@ -330,8 +324,7 @@ void updateMotor(bool dispenseRequested) {
         else stopMotor(Status::BOTTOM_LIMIT);
         return;
       case TravelDecision::WAIT:
-        resetStepRamp(status == Status::DISPENSING ? START_STEP_INTERVAL_US
-                                                   : HOMING_START_STEP_INTERVAL_US);
+        resetStepRamp();
         return;
       case TravelDecision::TIMEOUT:
       case TravelDecision::TOP_ERROR: {
@@ -341,8 +334,7 @@ void updateMotor(bool dispenseRequested) {
         return;
       }
       case TravelDecision::STEP:
-        if (stepIfDue(status == Status::DISPENSING ? MIN_STEP_INTERVAL_US
-                                                  : HOMING_MIN_STEP_INTERVAL_US)) {
+        if (stepIfDue()) {
           downTravel.stepped();
           usage.downStep();
           markForSave();
@@ -350,11 +342,6 @@ void updateMotor(bool dispenseRequested) {
             --stepsRemaining;
             if (stepsRemaining == 0) {
               beginHoming(true);
-            } else if (status == Status::APPROACHING &&
-                       usage.positionSteps >= activeDose.squeezeStart) {
-              // Slow down before adding new compression to the tube.
-              resetStepRamp();
-              setStatus(Status::DISPENSING);
             }
           }
         }
@@ -383,8 +370,8 @@ void updateMotor(bool dispenseRequested) {
       return;
     }
     if (topActive) {
-      resetStepRamp(HOMING_START_STEP_INTERVAL_US);
-    } else if (stepIfDue(HOMING_MIN_STEP_INTERVAL_US)) {
+      resetStepRamp();
+    } else if (stepIfDue()) {
       ++homingSteps;
       uiDirty = true;
     }
@@ -696,7 +683,7 @@ void renderUi() {
     lcd.printf("%u/%u", static_cast<uint8_t>(page) + 1, PAGE_COUNT);
     if (page == Page::DEBUG) {
       lcd.setCursor(238, 16);
-      lcd.print("FW12");
+      lcd.print("FW13");
     }
   }
 
@@ -730,7 +717,7 @@ void renderUi() {
       break;
     case Page::TRAVEL: {
       const TravelDirection shownDirection = isHoming() ? TravelDirection::UP
-          : (status == Status::TRAVEL_DOWN || status == Status::APPROACHING || status == Status::DISPENSING
+          : (status == Status::TRAVEL_DOWN || status == Status::DISPENSING
                  ? TravelDirection::DOWN : travelDirection);
       screenLine(0, 58, 5, ST77XX_WHITE, "%s", shownDirection == TravelDirection::UP ? "UP" : "DOWN");
       drawLine(1, 108, 1, MUTED_LABEL, shownDirection == TravelDirection::UP
@@ -742,7 +729,7 @@ void renderUi() {
       break;
     }
     case Page::DEBUG: {
-      bodyLine(0, "Sensor: %s", distanceInput.detected ? "OBJECT" : "CLEAR");
+      bodyLine(0, "Sensor: %s (2s)", distanceInput.detected ? "OBJECT" : "CLEAR");
       bodyLine(1, "Top:%s Bottom:%s", topLimit.pressed ? "ON" : "--",
                bottomLimit.pressed ? "ON" : "--");
       bodyLine(2, "Dose:%u Pending:%u", doseSteps, stepsRemaining);
@@ -750,13 +737,12 @@ void renderUi() {
         bodyLine(3, "Pos:%lu Used:%lu", static_cast<unsigned long>(usage.positionSteps),
                  static_cast<unsigned long>(usage.usedSteps));
       } else bodyLine(3, "Position: not homed");
-      const bool activeDown = status == Status::APPROACHING || status == Status::DISPENSING;
+      const bool activeDown = status == Status::DISPENSING;
       const DosePlan nextDose = planDose(usage, doseSteps);
       bodyLine(4, "%s:%lu Max:%lu", activeDown ? "Target" : "Next",
                static_cast<unsigned long>(activeDown ? activeDose.target : nextDose.target),
                static_cast<unsigned long>(usage.travelSteps));
-      bodyLine(5, "Start:%lu H:%lu D:%lu", static_cast<unsigned long>(INITIAL_SQUEEZE_STEPS),
-               1000000UL / HOMING_MIN_STEP_INTERVAL_US,
+      bodyLine(5, "Start:%lu Speed:%lu", static_cast<unsigned long>(INITIAL_SQUEEZE_STEPS),
                1000000UL / MIN_STEP_INTERVAL_US);
       bodyLine(6, "UP:%c DN:%c", UP_DIRECTION == HIGH ? 'H' : 'L',
                DOWN_DIRECTION == HIGH ? 'H' : 'L');
@@ -793,7 +779,8 @@ void setup() {
   initializeSwitch(bottomLimit);
   pinMode(DISTANCE_PIN, INPUT_PULLUP);
   distanceInput.initialize(digitalRead(DISTANCE_PIN) == LOW, millis());
-  Serial.println("Firmware: dispenser-menus-12; travel: 2718; initial squeeze: 815 steps.");
+  Serial.println("Firmware: dispenser-menus-13; 100% at 815 steps; empty at 2718 steps.");
+  Serial.println("Sensor must stay blocked for 2 seconds; downward travel uses one continuous ramp.");
   Serial.println("Each insertion: previous squeeze depth + dose, then return to A3 (top).");
   Serial.println("Black (A1): menus; Green (A2): increase/home; Blue (A0): decrease/new tube.");
   Serial.println("Travel menu: Green selects UP/DOWN; Blue starts/stops; Black stops and exits.");
